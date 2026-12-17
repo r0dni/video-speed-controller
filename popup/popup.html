@@ -10,47 +10,57 @@
     <div class="header">
       <span class="title">Скорость видео</span>
       <div class="header-right">
-        <span id="speed-badge" class="badge">1.0x</span>
-        <button id="toggle-settings" class="settings-btn" title="Настройки горячих клавиш">⚙</button>
+        <span id="speed-badge" class="badge" aria-live="polite">1.0x</span>
+        <button id="toggle-settings" class="settings-btn" type="button" title="Настройки" aria-label="Настройки" aria-expanded="false" aria-controls="settings-panel">⚙</button>
       </div>
     </div>
+    <div id="status-msg" class="status-msg hidden" role="status" aria-live="polite"></div>
     <div id="settings-panel" class="settings-panel hidden">
+      <label class="toggle-row" for="lock-speed-toggle">
+        <span class="toggle-text">
+          <span class="toggle-label">Удерживать скорость</span>
+          <span class="toggle-hint">сайт не сможет её сбросить</span>
+        </span>
+        <input type="checkbox" id="lock-speed-toggle" class="toggle-input" checked>
+        <span class="toggle-switch" aria-hidden="true"></span>
+      </label>
+      <div class="settings-divider"></div>
       <div class="settings-title">Горячие клавиши</div>
       <div class="hotkey-row">
-        <span class="hotkey-label">Ускорить (+0.1x)</span>
-        <button id="hotkey-speedUp" class="hotkey-btn" data-action="speedUp">Alt + ↑</button>
+        <span class="hotkey-label">Ускорить</span>
+        <button id="hotkey-speedUp" class="hotkey-btn" type="button" data-action="speedUp" title="Ускорить на +0.1x">Alt + ↑</button>
       </div>
       <div class="hotkey-row">
-        <span class="hotkey-label">Замедлить (−0.1x)</span>
-        <button id="hotkey-speedDown" class="hotkey-btn" data-action="speedDown">Alt + ↓</button>
+        <span class="hotkey-label">Замедлить</span>
+        <button id="hotkey-speedDown" class="hotkey-btn" type="button" data-action="speedDown" title="Замедлить на −0.1x">Alt + ↓</button>
       </div>
       <div class="hotkey-row">
-        <span class="hotkey-label">Сброс (1.0x)</span>
-        <button id="hotkey-reset" class="hotkey-btn" data-action="reset">Alt + R</button>
+        <span class="hotkey-label">Сброс</span>
+        <button id="hotkey-reset" class="hotkey-btn" type="button" data-action="reset">Alt + R</button>
       </div>
       <div class="hotkey-row">
         <span class="hotkey-label">Картинка в картинке</span>
-        <button id="hotkey-pip" class="hotkey-btn" data-action="pip">Alt + P</button>
+        <button id="hotkey-pip" class="hotkey-btn" type="button" data-action="pip">Alt + P</button>
       </div>
-      <button id="reset-hotkeys" class="reset-hotkeys-btn">Сбросить клавиши</button>
+      <button id="reset-hotkeys" class="reset-hotkeys-btn" type="button">Сбросить клавиши</button>
     </div>
     <div class="fine-tuning-panel">
-      <button id="step-down" class="fine-btn">−0.1</button>
-      <button id="reset-speed" class="fine-btn">1.0x</button>
-      <button id="step-up" class="fine-btn">+0.1</button>
+      <button id="step-down" class="fine-btn" type="button">−0.1</button>
+      <button id="reset-speed" class="fine-btn" type="button">1.0x</button>
+      <button id="step-up" class="fine-btn" type="button">+0.1</button>
     </div>
     <div class="buttons-grid">
-      <button class="speed-btn" data-speed="0.5">0.5x</button>
-      <button class="speed-btn" data-speed="0.7">0.7x</button>
-      <button class="speed-btn" data-speed="1">1.0x</button>
-      <button class="speed-btn" data-speed="1.2">1.2x</button>
-      <button class="speed-btn" data-speed="1.5">1.5x</button>
-      <button class="speed-btn" data-speed="1.7">1.7x</button>
-      <button class="speed-btn" data-speed="2">2.0x</button>
-      <button class="speed-btn" data-speed="2.5">2.5x</button>
+      <button class="speed-btn" type="button" data-speed="0.5">0.5x</button>
+      <button class="speed-btn" type="button" data-speed="0.7">0.7x</button>
+      <button class="speed-btn" type="button" data-speed="1">1.0x</button>
+      <button class="speed-btn" type="button" data-speed="1.2">1.2x</button>
+      <button class="speed-btn" type="button" data-speed="1.5">1.5x</button>
+      <button class="speed-btn" type="button" data-speed="1.7">1.7x</button>
+      <button class="speed-btn" type="button" data-speed="2">2.0x</button>
+      <button class="speed-btn" type="button" data-speed="2.5">2.5x</button>
     </div>
-    <button id="toggle-pip" class="pip-action-btn" title="Картинка в картинке (Alt + P)">
-      <svg class="pip-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <button id="toggle-pip" class="pip-action-btn" type="button" title="Картинка в картинке (Alt + P)">
+      <svg class="pip-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <rect x="2" y="4" width="20" height="16" rx="3" ry="3"></rect>
         <rect x="12" y="10" width="8" height="8" rx="1.5" ry="1.5" fill="currentColor" fill-opacity="0.3"></rect>
       </svg>
@@ -60,6 +70,7 @@
       <span id="ext-version"></span>
     </div>
   </div>
+  <script src="../shared/constants.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

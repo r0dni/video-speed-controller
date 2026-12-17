@@ -1,269 +1,375 @@
-let currentSpeed = 1.0;
-let currentHotkeys = {
-  speedUp: { code: 'ArrowUp', altKey: true, ctrlKey: false, shiftKey: false },
-  speedDown: { code: 'ArrowDown', altKey: true, ctrlKey: false, shiftKey: false },
-  reset: { code: 'KeyR', altKey: true, ctrlKey: false, shiftKey: false },
-  pip: { code: 'KeyP', altKey: true, ctrlKey: false, shiftKey: false }
-};
-let osdElement = null;
-let osdTimeout = null;
-let isRestoringRate = false;
+(() => {
+  if (globalThis.__vscContentLoaded) return;
+  globalThis.__vscContentLoaded = true;
 
-// Apply speed to all video elements
-function applySpeed(speed) {
-  const rounded = Math.round(speed * 10) / 10;
-  const clamped = Math.max(0.2, Math.min(4.0, rounded));
-  currentSpeed = clamped;
-  const videos = document.querySelectorAll('video');
-  videos.forEach(video => {
-    if (video.playbackRate !== clamped) {
-      video.playbackRate = clamped;
+  const VSC = globalThis.VSC;
+
+  let currentSpeed = 1.0;
+  let currentHotkeys = VSC.normalizeHotkeys(null);
+  let lockSpeed = true;
+  let osdElement = null;
+  let osdTimeout = null;
+
+  const pendingRates = new WeakSet();
+  const knownVideos = new WeakSet();
+  const observedRoots = new WeakSet();
+
+  // ---------- OSD ----------
+
+  function getOsdHost() {
+    const fs = document.fullscreenElement;
+    return fs && fs.tagName !== 'VIDEO' ? fs : document.documentElement;
+  }
+
+  function ensureOsdElement() {
+    if (!osdElement) {
+      osdElement = document.createElement('div');
+      osdElement.id = 'vsc-osd-badge';
+      osdElement.setAttribute('aria-hidden', 'true');
+      Object.assign(osdElement.style, {
+        position: 'fixed',
+        top: '24px',
+        right: '24px',
+        zIndex: '2147483647',
+        pointerEvents: 'none',
+        background: 'rgba(15, 23, 42, 0.78)',
+        backdropFilter: 'blur(10px)',
+        WebkitBackdropFilter: 'blur(10px)',
+        border: '1px solid rgba(56, 189, 248, 0.4)',
+        color: '#38bdf8',
+        fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif',
+        fontSize: '18px',
+        fontWeight: 'bold',
+        borderRadius: '10px',
+        padding: '8px 16px',
+        boxShadow: '0 4px 20px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.15)',
+        opacity: '1',
+        whiteSpace: 'nowrap',
+        transition: 'opacity 0.3s ease'
+      });
     }
-  });
-}
-
-// Show glass OSD indicator
-function showOSD(text) {
-  if (!osdElement) {
-    osdElement = document.createElement('div');
-    osdElement.id = 'vsc-osd-badge';
-    Object.assign(osdElement.style, {
-      position: 'fixed',
-      top: '24px',
-      right: '24px',
-      zIndex: '2147483647',
-      pointerEvents: 'none',
-      background: 'rgba(15, 23, 42, 0.78)',
-      backdropFilter: 'blur(10px)',
-      WebkitBackdropFilter: 'blur(10px)',
-      border: '1px solid rgba(56, 189, 248, 0.4)',
-      color: '#38bdf8',
-      fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif',
-      fontSize: '18px',
-      fontWeight: 'bold',
-      borderRadius: '10px',
-      padding: '8px 16px',
-      boxShadow: '0 4px 20px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.15)',
-      opacity: '1',
-      transition: 'opacity 0.3s ease'
-    });
-    document.documentElement.appendChild(osdElement);
+    const host = getOsdHost();
+    if (osdElement.parentNode !== host) {
+      host.appendChild(osdElement);
+    }
+    return osdElement;
   }
 
-  osdElement.textContent = text;
-  osdElement.style.opacity = '1';
+  function showOSD(text) {
+    const element = ensureOsdElement();
+    element.textContent = text;
+    element.style.opacity = '1';
 
-  if (osdTimeout) {
-    clearTimeout(osdTimeout);
+    if (osdTimeout) {
+      clearTimeout(osdTimeout);
+    }
+
+    osdTimeout = setTimeout(() => {
+      if (osdElement) {
+        osdElement.style.opacity = '0';
+      }
+    }, 1200);
   }
 
-  osdTimeout = setTimeout(() => {
+  function showSpeedOSD(speed) {
+    showOSD(VSC.formatSpeed(speed));
+  }
+
+  function keepOsdInFullscreen() {
     if (osdElement) {
-      osdElement.style.opacity = '0';
+      const host = getOsdHost();
+      if (osdElement.parentNode !== host) {
+        host.appendChild(osdElement);
+      }
     }
-  }, 1200);
-}
-
-function showSpeedOSD(speed) {
-  const rounded = Math.round(speed * 10) / 10;
-  showOSD(rounded.toFixed(1) + 'x');
-}
-
-// Load initial speed and hotkeys from storage
-chrome.storage.local.get(['playbackSpeed', 'hotkeys'], (result) => {
-  if (result.playbackSpeed !== undefined) {
-    currentSpeed = result.playbackSpeed;
   }
-  if (result.hotkeys) {
-    currentHotkeys = result.hotkeys;
-  }
-  applySpeed(currentSpeed);
-});
 
-// Listen for storage changes
-chrome.storage.onChanged.addListener((changes, areaName) => {
-  if (areaName === 'local') {
+  document.addEventListener('fullscreenchange', keepOsdInFullscreen, true);
+
+  // ---------- Video discovery (light DOM + open shadow roots) ----------
+
+  function observeRoot(root) {
+    if (!root || observedRoots.has(root) || !videoObserver) return;
+    observedRoots.add(root);
+    try {
+      videoObserver.observe(root, { childList: true, subtree: true });
+    } catch (err) {
+      console.debug('Failed to observe root:', err);
+    }
+  }
+
+  function collectVideosFromNode(node, out) {
+    if (!node) return;
+    if (node.nodeType === 1) {
+      if (node.tagName === 'VIDEO') {
+        out.push(node);
+      }
+      if (node.shadowRoot) {
+        observeRoot(node.shadowRoot);
+        collectVideosFromNode(node.shadowRoot, out);
+      }
+    }
+    const children = node.children;
+    if (children) {
+      for (let i = 0; i < children.length; i++) {
+        collectVideosFromNode(children[i], out);
+      }
+    }
+  }
+
+  function getAllVideos() {
+    const out = [];
+    collectVideosFromNode(document.documentElement, out);
+    return out;
+  }
+
+  function handleMutations(mutations) {
+    const found = [];
+    for (const mutation of mutations) {
+      if (!mutation.addedNodes) continue;
+      for (const node of mutation.addedNodes) {
+        collectVideosFromNode(node, found);
+      }
+    }
+    found.forEach(registerVideo);
+  }
+
+  const videoObserver = typeof MutationObserver !== 'undefined'
+    ? new MutationObserver(handleMutations)
+    : null;
+
+  function setVideoRate(video, rate) {
+    if (!video || Math.abs(video.playbackRate - rate) < 0.001) return;
+    try {
+      pendingRates.add(video);
+      video.playbackRate = rate;
+      setTimeout(() => pendingRates.delete(video), 60);
+    } catch (err) {
+      pendingRates.delete(video);
+      console.debug('Failed to set playbackRate:', err);
+    }
+  }
+
+  function onVideoPlaybackEvent(event) {
+    const video = event.currentTarget;
+    if (!video || !lockSpeed) return;
+    if (Math.abs(video.playbackRate - currentSpeed) > 0.001) {
+      setVideoRate(video, currentSpeed);
+    }
+  }
+
+  function onVideoRateChange(event) {
+    const video = event.currentTarget;
+    if (!video || pendingRates.has(video)) return;
+    if (lockSpeed) {
+      if (Math.abs(video.playbackRate - currentSpeed) > 0.001) {
+        setVideoRate(video, currentSpeed);
+      }
+    } else if (video.playbackRate > 0) {
+      currentSpeed = VSC.roundSpeed(video.playbackRate);
+    }
+  }
+
+  function registerVideo(video) {
+    if (!video || video.tagName !== 'VIDEO') return;
+    if (!knownVideos.has(video)) {
+      knownVideos.add(video);
+      video.addEventListener('play', onVideoPlaybackEvent);
+      video.addEventListener('playing', onVideoPlaybackEvent);
+      video.addEventListener('loadedmetadata', onVideoPlaybackEvent);
+      video.addEventListener('ratechange', onVideoRateChange);
+    }
+    if (Math.abs(video.playbackRate - currentSpeed) > 0.001) {
+      setVideoRate(video, currentSpeed);
+    }
+  }
+
+  // Apply speed to all known and newly discovered videos
+  function applySpeed(speed) {
+    currentSpeed = VSC.clampSpeed(speed);
+    getAllVideos().forEach(registerVideo);
+  }
+
+  if (videoObserver && document.documentElement) {
+    try {
+      videoObserver.observe(document.documentElement, { childList: true, subtree: true });
+    } catch (err) {
+      console.debug('Failed to observe document:', err);
+    }
+  }
+
+  // ---------- Storage sync ----------
+
+  chrome.storage.local.get(['playbackSpeed', 'hotkeys', 'lockSpeed'], (result) => {
+    if (result.playbackSpeed !== undefined) {
+      currentSpeed = VSC.clampSpeed(result.playbackSpeed);
+    }
+    if (result.hotkeys) {
+      currentHotkeys = VSC.normalizeHotkeys(result.hotkeys);
+    }
+    lockSpeed = result.lockSpeed !== false;
+    applySpeed(currentSpeed);
+  });
+
+  chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName !== 'local') return;
     if (changes.playbackSpeed) {
       applySpeed(changes.playbackSpeed.newValue);
     }
     if (changes.hotkeys) {
-      currentHotkeys = changes.hotkeys.newValue || currentHotkeys;
+      currentHotkeys = VSC.normalizeHotkeys(changes.hotkeys.newValue);
     }
-  }
-});
-
-// Listen for messages from popup or background
-chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
-  if (request.action === 'SET_SPEED') {
-    applySpeed(request.speed);
-    sendResponse({ status: 'success' });
-  } else if (request.action === 'TOGGLE_PIP') {
-    Promise.resolve(togglePiP()).then(res => {
-      sendResponse(res || { status: 'ok' });
-    });
-    return true; // Keep channel open for async response
-  }
-});
-
-// Bulletproof protection against YouTube rate resets
-const handleVideoEvent = (event) => {
-  if (event.target && event.target.tagName === 'VIDEO') {
-    if (event.target.playbackRate !== currentSpeed) {
-      event.target.playbackRate = currentSpeed;
+    if (changes.lockSpeed) {
+      const nextLock = changes.lockSpeed.newValue !== false;
+      const wasLocked = lockSpeed;
+      lockSpeed = nextLock;
+      if (!wasLocked && lockSpeed) {
+        applySpeed(currentSpeed);
+      }
     }
-  }
-};
-
-document.addEventListener('play', handleVideoEvent, true);
-document.addEventListener('playing', handleVideoEvent, true);
-document.addEventListener('loadedmetadata', handleVideoEvent, true);
-
-document.addEventListener('ratechange', (event) => {
-  if (event.target && event.target.tagName === 'VIDEO') {
-    if (isRestoringRate) return;
-    if (Math.abs(event.target.playbackRate - currentSpeed) > 0.001) {
-      isRestoringRate = true;
-      event.target.playbackRate = currentSpeed;
-      setTimeout(() => {
-        isRestoringRate = false;
-      }, 50);
-    }
-  }
-}, true);
-
-// Find best target video element
-function findBestVideo() {
-  const videos = Array.from(document.querySelectorAll('video')).filter(v => {
-    if (v.disablePictureInPicture) return false;
-    const rect = v.getBoundingClientRect();
-    const style = window.getComputedStyle(v);
-    const isVisible = style.display !== 'none' && style.visibility !== 'hidden' && parseFloat(style.opacity || '1') > 0;
-    return isVisible && rect.width > 0 && rect.height > 0;
   });
 
-  if (videos.length === 0) return null;
+  // ---------- Messages from popup ----------
 
-  // 1. Currently playing with valid readyState (HAVE_METADATA = 1 or higher, prefer >= 2)
-  let target = videos.find(v => !v.paused && !v.ended && v.readyState >= 2);
-  if (target) return target;
+  chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+    if (sender && sender.id && chrome.runtime.id && sender.id !== chrome.runtime.id) return;
+    if (!request || typeof request !== 'object') return;
 
-  // 2. Any playing video with loaded metadata
-  target = videos.find(v => !v.paused && !v.ended && v.readyState >= 1);
-  if (target) return target;
-
-  // 3. Paused videos with metadata ready, prefer largest visible
-  const readyVideos = videos.filter(v => v.readyState >= 1);
-  const candidates = readyVideos.length > 0 ? readyVideos : videos;
-
-  return candidates.sort((a, b) => {
-    const aRect = a.getBoundingClientRect();
-    const bRect = b.getBoundingClientRect();
-    return (bRect.width * bRect.height) - (aRect.width * aRect.height);
-  })[0];
-}
-
-function togglePiP() {
-  try {
-    if (!document.pictureInPictureEnabled) {
-      showOSD('PiP Not Supported');
-      return Promise.resolve({ status: 'not_supported' });
+    if (request.action === 'SET_SPEED') {
+      applySpeed(request.speed);
+      sendResponse({ status: 'success' });
+    } else if (request.action === 'TOGGLE_PIP') {
+      Promise.resolve(togglePiP()).then((res) => {
+        sendResponse(res || { status: 'ok' });
+      });
+      return true; // Keep channel open for async response
     }
+  });
 
-    if (document.pictureInPictureElement) {
-      return document.exitPictureInPicture()
+  // ---------- Picture-in-Picture ----------
+
+  function findBestVideo() {
+    const videos = getAllVideos().filter(v => {
+      if (v.disablePictureInPicture) return false;
+      const rect = v.getBoundingClientRect();
+      const style = window.getComputedStyle(v);
+      const isVisible = style.display !== 'none' && style.visibility !== 'hidden' && parseFloat(style.opacity || '1') > 0;
+      return isVisible && rect.width > 0 && rect.height > 0;
+    });
+
+    if (videos.length === 0) return null;
+
+    const ranked = videos.map((v) => {
+      const rect = v.getBoundingClientRect();
+      const playing = !v.paused && !v.ended ? 1 : 0;
+      const ready = v.readyState >= 2 ? 2 : (v.readyState >= 1 ? 1 : 0);
+      const area = Math.min(rect.width * rect.height, 10000000);
+      return { v, ready, score: playing * 1e12 + ready * 1e9 + area };
+    }).sort((a, b) => b.score - a.score);
+
+    const readyVideo = ranked.find((item) => item.ready > 0);
+    return (readyVideo || ranked[0]).v;
+  }
+
+  function togglePiP() {
+    try {
+      if (!document.pictureInPictureEnabled) {
+        showOSD('PiP не поддерживается');
+        return Promise.resolve({ status: 'not_supported' });
+      }
+
+      if (document.pictureInPictureElement) {
+        return document.exitPictureInPicture()
+          .then(() => {
+            showOSD('PiP выкл.');
+            return { status: 'exited' };
+          })
+          .catch(err => {
+            console.debug('Failed to exit PiP:', err);
+            showOSD('Ошибка PiP');
+            return { status: 'error', message: err.name || err.message };
+          });
+      }
+
+      const targetVideo = findBestVideo();
+      if (!targetVideo) {
+        showOSD('Видео не найдено');
+        return Promise.resolve({ status: 'no_video' });
+      }
+
+      if (targetVideo.readyState === 0) {
+        showOSD('Видео загружается…');
+        return Promise.resolve({ status: 'not_ready' });
+      }
+
+      return targetVideo.requestPictureInPicture()
         .then(() => {
-          showOSD('PiP Off');
-          return { status: 'exited' };
+          showOSD('PiP вкл.');
+          return { status: 'entered' };
         })
         .catch(err => {
-          console.debug('Failed to exit PiP:', err);
-          showOSD('PiP Error');
-          return { status: 'error', message: err.name || err.message };
+          console.debug('Failed to request PiP:', err);
+          if (err.name === 'NotAllowedError') {
+            showOSD('PiP: кликните по странице');
+          } else if (err.name === 'InvalidStateError') {
+            showOSD('Видео загружается…');
+          } else {
+            showOSD('PiP недоступен');
+          }
+          return { status: 'error', name: err.name, message: err.message };
         });
+    } catch (err) {
+      console.debug('togglePiP error:', err);
+      showOSD('Ошибка PiP');
+      return Promise.resolve({ status: 'error', message: err.message });
     }
-
-    const targetVideo = findBestVideo();
-    if (!targetVideo) {
-      showOSD('No Video');
-      return Promise.resolve({ status: 'no_video' });
-    }
-
-    if (targetVideo.readyState === 0) {
-      showOSD('Video Loading...');
-      return Promise.resolve({ status: 'not_ready' });
-    }
-
-    return targetVideo.requestPictureInPicture()
-      .then(() => {
-        showOSD('PiP On');
-        return { status: 'entered' };
-      })
-      .catch(err => {
-        console.debug('Failed to request PiP:', err);
-        if (err.name === 'NotAllowedError') {
-          showOSD('PiP: Click Page First');
-        } else if (err.name === 'InvalidStateError') {
-          showOSD('Video Loading...');
-        } else {
-          showOSD('PiP Unavailable');
-        }
-        return { status: 'error', name: err.name, message: err.message };
-      });
-  } catch (err) {
-    console.debug('togglePiP error:', err);
-    showOSD('PiP Error');
-    return Promise.resolve({ status: 'error', message: err.message });
   }
-}
 
-// Global hotkey listener
-document.addEventListener('keydown', (e) => {
-  if (e.defaultPrevented) return;
+  // ---------- Hotkeys ----------
 
-  const activeEl = document.activeElement;
-  if (activeEl) {
-    const tagName = activeEl.tagName;
-    if (tagName === 'INPUT' || tagName === 'TEXTAREA' || tagName === 'SELECT' || activeEl.isContentEditable) {
+  document.addEventListener('keydown', (e) => {
+    if (e.defaultPrevented) return;
+
+    const activeEl = document.activeElement;
+    if (activeEl) {
+      const tagName = activeEl.tagName;
+      if (tagName === 'INPUT' || tagName === 'TEXTAREA' || tagName === 'SELECT' || activeEl.isContentEditable) {
+        return;
+      }
+    }
+
+    if (VSC.matchHotkey(e, currentHotkeys.pip)) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.repeat) togglePiP();
       return;
     }
-  }
 
-  const matchHotkey = (hk) => {
-    if (!hk || !hk.code) return false;
-    return e.code === hk.code &&
-           !!e.altKey === !!hk.altKey &&
-           !!e.ctrlKey === !!hk.ctrlKey &&
-           !!e.shiftKey === !!hk.shiftKey;
-  };
+    let newSpeed = null;
+    if (VSC.matchHotkey(e, currentHotkeys.speedUp)) {
+      newSpeed = currentSpeed + VSC.SPEED_STEP;
+    } else if (VSC.matchHotkey(e, currentHotkeys.speedDown)) {
+      newSpeed = currentSpeed - VSC.SPEED_STEP;
+    } else if (VSC.matchHotkey(e, currentHotkeys.reset)) {
+      newSpeed = 1.0;
+    }
 
-  if (matchHotkey(currentHotkeys.pip)) {
-    e.preventDefault();
-    e.stopPropagation();
-    togglePiP();
-    return;
-  }
+    if (newSpeed !== null) {
+      e.preventDefault();
+      e.stopPropagation();
 
-  let newSpeed = null;
-  if (matchHotkey(currentHotkeys.speedUp)) {
-    newSpeed = currentSpeed + 0.1;
-  } else if (matchHotkey(currentHotkeys.speedDown)) {
-    newSpeed = currentSpeed - 0.1;
-  } else if (matchHotkey(currentHotkeys.reset)) {
-    newSpeed = 1.0;
-  }
+      const clamped = VSC.clampSpeed(newSpeed);
 
-  if (newSpeed !== null) {
-    e.preventDefault();
-    e.stopPropagation();
+      chrome.storage.local.set({ playbackSpeed: clamped }, () => {
+        applySpeed(clamped);
+        showSpeedOSD(clamped);
+      });
+    }
+  }, true);
 
-    const rounded = Math.round(newSpeed * 10) / 10;
-    const clamped = Math.max(0.2, Math.min(4.0, rounded));
-
-    chrome.storage.local.set({ playbackSpeed: clamped }, () => {
-      applySpeed(clamped);
-      showSpeedOSD(clamped);
-    });
-  }
-}, true);
-
-console.log("Video Speed Controller content script (v1.3.0) loaded and active");
+  const manifest = (chrome.runtime && typeof chrome.runtime.getManifest === 'function')
+    ? chrome.runtime.getManifest()
+    : null;
+  const versionSuffix = manifest && manifest.version ? ` (v${manifest.version})` : '';
+  console.log(`Video Speed Controller content script${versionSuffix} loaded and active`);
+})();

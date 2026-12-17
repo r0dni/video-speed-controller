@@ -11,24 +11,54 @@ document.addEventListener('DOMContentLoaded', () => {
   const settingsPanel = document.getElementById('settings-panel');
   const resetHotkeysBtn = document.getElementById('reset-hotkeys');
   const hotkeyButtons = document.querySelectorAll('.hotkey-btn');
+  const statusMsg = document.getElementById('status-msg');
+  const lockSpeedToggle = document.getElementById('lock-speed-toggle');
 
-  const DEFAULT_HOTKEYS = {
-    speedUp: { code: 'ArrowUp', altKey: true, ctrlKey: false, shiftKey: false, label: 'Alt + ↑' },
-    speedDown: { code: 'ArrowDown', altKey: true, ctrlKey: false, shiftKey: false, label: 'Alt + ↓' },
-    reset: { code: 'KeyR', altKey: true, ctrlKey: false, shiftKey: false, label: 'Alt + R' },
-    pip: { code: 'KeyP', altKey: true, ctrlKey: false, shiftKey: false, label: 'Alt + P' }
+  const DEFAULT_HOTKEYS = VSC.DEFAULT_HOTKEYS;
+  const IS_MAC = VSC.isMacPlatform();
+
+  let pageState = {
+    restricted: false,
+    failed: false,
+    hasVideo: false,
+    pipSupported: false,
+    inPip: false,
+    frames: [],
+    tabId: null
   };
+  let statusTimer = null;
+  let storedHotkeys = VSC.normalizeHotkeys(null);
 
   // Display extension version
-  if (extVersion && chrome.runtime?.getManifest) {
+  if (extVersion && chrome.runtime && chrome.runtime.getManifest) {
     const manifest = chrome.runtime.getManifest();
     extVersion.textContent = `v${manifest.version}`;
   }
 
+  function setStatus(text, type, autoHideMs) {
+    if (!statusMsg) return;
+    if (statusTimer) {
+      clearTimeout(statusTimer);
+      statusTimer = null;
+    }
+    if (!text) {
+      statusMsg.textContent = '';
+      statusMsg.className = 'status-msg hidden';
+      return;
+    }
+    statusMsg.textContent = text;
+    statusMsg.className = 'status-msg' + (type ? ' ' + type : '');
+    if (autoHideMs) {
+      statusTimer = setTimeout(() => {
+        statusMsg.className = 'status-msg hidden';
+        statusTimer = null;
+      }, autoHideMs);
+    }
+  }
+
   function updateUI(activeSpeed) {
-    const rounded = Math.round(activeSpeed * 10) / 10;
-    const formattedSpeed = rounded.toFixed(1) + 'x';
-    speedBadge.textContent = formattedSpeed;
+    const rounded = VSC.roundSpeed(Number(activeSpeed) || 1);
+    speedBadge.textContent = rounded.toFixed(1) + 'x';
 
     speedButtons.forEach(btn => {
       const btnSpeed = parseFloat(btn.getAttribute('data-speed'));
@@ -49,30 +79,9 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
-  function applySpeed(newSpeed) {
-    const rounded = Math.round(newSpeed * 10) / 10;
-    const clamped = Math.max(0.2, Math.min(4.0, rounded));
-
-    // Save to storage
-    chrome.storage.local.set({ playbackSpeed: clamped }, () => {
-      updateUI(clamped);
-
-      // Send message to active tab
-      chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-        if (tabs[0]?.id) {
-          chrome.tabs.sendMessage(tabs[0].id, { action: 'SET_SPEED', speed: clamped }, (response) => {
-            if (chrome.runtime.lastError) {
-              console.debug('Could not send message to tab, using scripting fallback:', chrome.runtime.lastError.message);
-              chrome.scripting.executeScript({
-                target: { tabId: tabs[0].id, allFrames: true },
-                func: (s) => document.querySelectorAll('video').forEach(v => v.playbackRate = s),
-                args: [clamped]
-              }).catch(err => console.debug('Scripting fallback error:', err));
-            }
-          });
-        }
-      });
-    });
+  function applyHotkeys(hotkeys) {
+    storedHotkeys = VSC.normalizeHotkeys(hotkeys);
+    updateHotkeysUI(storedHotkeys);
   }
 
   // Helper to check if tab is restricted
@@ -80,138 +89,299 @@ document.addEventListener('DOMContentLoaded', () => {
     return !tab?.url ||
       tab.url.startsWith('chrome://') ||
       tab.url.startsWith('chrome-extension://') ||
+      tab.url.startsWith('chrome-search://') ||
+      tab.url.startsWith('chrome-untrusted://') ||
       tab.url.startsWith('devtools://') ||
       tab.url.startsWith('edge://') ||
+      tab.url.startsWith('opera://') ||
+      tab.url.startsWith('brave://') ||
       tab.url.startsWith('about:') ||
       tab.url.startsWith('view-source:');
   }
 
-  // Update PiP button active state by querying active tab
-  function checkPipState() {
-    if (!togglePipBtn) return;
-    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-      const tab = tabs[0];
-      if (!tab?.id || isRestrictedTab(tab)) {
-        togglePipBtn.classList.remove('active');
-        return;
-      }
-
-      chrome.scripting.executeScript({
-        target: { tabId: tab.id },
-        func: () => {
-          try {
-            return Boolean(document.pictureInPictureElement);
-          } catch (e) {
-            return false;
-          }
-        }
-      }).then((results) => {
-        const isPip = Boolean(results?.[0]?.result);
-        if (isPip) {
-          togglePipBtn.classList.add('active');
-        } else {
-          togglePipBtn.classList.remove('active');
-        }
-      }).catch((err) => {
-        console.debug('Failed to check PiP state:', err);
-        togglePipBtn.classList.remove('active');
+  function getActiveTab() {
+    return new Promise((resolve) => {
+      chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+        resolve(tabs && tabs[0] ? tabs[0] : null);
       });
     });
   }
 
-  // Check PiP state on popup open
-  checkPipState();
+  function applySpeed(newSpeed) {
+    const clamped = VSC.clampSpeed(newSpeed);
 
-  // Load initial speed and hotkeys from storage
-  chrome.storage.local.get(['playbackSpeed', 'hotkeys'], (result) => {
+    chrome.storage.local.set({ playbackSpeed: clamped }, () => {
+      updateUI(clamped);
+
+      if (pageState.restricted) {
+        setStatus('На этой странице управление недоступно');
+        return;
+      }
+
+      getActiveTab().then((tab) => {
+        if (!tab || !tab.id || isRestrictedTab(tab)) return;
+        chrome.tabs.sendMessage(tab.id, { action: 'SET_SPEED', speed: clamped }, () => {
+          if (!chrome.runtime.lastError) return;
+          chrome.scripting.executeScript({
+            target: { tabId: tab.id, allFrames: true },
+            files: ['shared/constants.js', 'scripts/content.js']
+          }).catch((err) => {
+            console.debug('Content script injection failed:', err);
+            setStatus('Не удалось применить скорость на этой странице', 'error', 3000);
+          });
+        });
+      });
+    });
+  }
+
+  // Runs in every frame; must stay self-contained
+  function probeFrameForPip() {
+    const videos = [];
+    const collect = (node) => {
+      if (!node) return;
+      if (node.nodeType === 1) {
+        if (node.tagName === 'VIDEO') videos.push(node);
+        if (node.shadowRoot) collect(node.shadowRoot);
+      }
+      const children = node.children;
+      if (children) {
+        for (let i = 0; i < children.length; i++) collect(children[i]);
+      }
+    };
+    collect(document.documentElement);
+
+    let score = 0;
+    let hasVideo = false;
+    for (const v of videos) {
+      if (v.disablePictureInPicture) continue;
+      const rect = v.getBoundingClientRect();
+      const style = window.getComputedStyle(v);
+      if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity || '1') <= 0) continue;
+      if (rect.width <= 0 || rect.height <= 0) continue;
+      hasVideo = true;
+      const playing = !v.paused && !v.ended ? 1 : 0;
+      const ready2 = v.readyState >= 2 ? 1 : 0;
+      const ready1 = v.readyState >= 1 ? 1 : 0;
+      const area = Math.min(rect.width * rect.height, 10000000);
+      const value = playing * 1e12 + ready2 * 1e9 + ready1 * 1e8 + area;
+      if (value > score) score = value;
+    }
+
+    return {
+      inPip: Boolean(document.pictureInPictureElement),
+      hasVideo,
+      score,
+      pipEnabled: Boolean(document.pictureInPictureEnabled)
+    };
+  }
+
+  async function probeTabFrames(tab) {
+    if (!tab || !tab.id || isRestrictedTab(tab)) return { restricted: true, failed: false, frames: [] };
+    try {
+      const results = await chrome.scripting.executeScript({
+        target: { tabId: tab.id, allFrames: true },
+        func: probeFrameForPip
+      });
+      const frames = (results || [])
+        .filter((item) => item && item.result)
+        .map((item) => Object.assign({ frameId: item.frameId }, item.result));
+      return { restricted: false, failed: false, frames };
+    } catch (err) {
+      console.debug('Failed to probe frames:', err);
+      return { restricted: false, failed: true, frames: [] };
+    }
+  }
+
+  function pickTargetFrame(frames) {
+    if (!frames || frames.length === 0) return null;
+    const inPip = frames.find((frame) => frame.inPip);
+    if (inPip) return { frame: inPip, mode: 'exit' };
+    const candidates = frames
+      .filter((frame) => frame.hasVideo && frame.pipEnabled && frame.score > 0)
+      .sort((a, b) => b.score - a.score);
+    if (candidates.length > 0) return { frame: candidates[0], mode: 'enter' };
+    const unsupported = frames.find((frame) => frame.hasVideo && !frame.pipEnabled);
+    if (unsupported) return { frame: unsupported, mode: 'unsupported' };
+    return null;
+  }
+
+  function sendMessageToFrame(tabId, frameId, message) {
+    return new Promise((resolve, reject) => {
+      chrome.tabs.sendMessage(tabId, message, { frameId }, (response) => {
+        if (chrome.runtime.lastError) {
+          reject(new Error(chrome.runtime.lastError.message));
+        } else {
+          resolve(response);
+        }
+      });
+    });
+  }
+
+  async function injectContentScript(tabId, frameId) {
+    const target = { tabId };
+    if (frameId !== undefined) target.frameIds = [frameId];
+    await chrome.scripting.executeScript({
+      target,
+      files: ['shared/constants.js', 'scripts/content.js']
+    });
+  }
+
+  async function syncPipButton(tabArg) {
+    if (!togglePipBtn) return;
+    const tab = tabArg || await getActiveTab();
+    if (!tab || !tab.id || isRestrictedTab(tab)) {
+      togglePipBtn.classList.remove('active');
+      return;
+    }
+    const probe = await probeTabFrames(tab);
+    if (probe.failed) {
+      togglePipBtn.classList.remove('active');
+      return;
+    }
+    togglePipBtn.classList.toggle('active', probe.frames.some((frame) => frame.inPip));
+  }
+
+  async function refreshPageState() {
+    const tab = await getActiveTab();
+    if (!tab || !tab.id || isRestrictedTab(tab)) {
+      pageState = { restricted: true, failed: false, hasVideo: false, pipSupported: false, inPip: false, frames: [], tabId: null };
+      if (togglePipBtn) {
+        togglePipBtn.disabled = true;
+        togglePipBtn.classList.remove('active');
+      }
+      setStatus('На этой странице управление недоступно');
+      return pageState;
+    }
+
+    const probe = await probeTabFrames(tab);
+    if (probe.failed) {
+      pageState = { restricted: true, failed: true, hasVideo: false, pipSupported: false, inPip: false, frames: [], tabId: tab.id };
+      if (togglePipBtn) {
+        togglePipBtn.disabled = true;
+        togglePipBtn.classList.remove('active');
+      }
+      setStatus('На этой странице управление недоступно');
+      return pageState;
+    }
+
+    const frames = probe.frames;
+    const hasVideo = frames.some((frame) => frame.hasVideo);
+    const inPip = frames.some((frame) => frame.inPip);
+    const pipSupported = frames.some((frame) => frame.hasVideo && frame.pipEnabled);
+    pageState = { restricted: false, failed: false, hasVideo, pipSupported, inPip, frames, tabId: tab.id };
+
+    if (togglePipBtn) {
+      togglePipBtn.disabled = !hasVideo || (!pipSupported && !inPip);
+      togglePipBtn.classList.toggle('active', inPip);
+    }
+
+    if (!hasVideo) {
+      setStatus('Видео на странице не найдено — скорость применится позже', 'info');
+    } else if (!pipSupported && !inPip) {
+      setStatus('PiP не поддерживается на этой странице', 'info');
+    } else {
+      setStatus('');
+    }
+    return pageState;
+  }
+
+  // Check page state on popup open
+  refreshPageState();
+
+  // Load initial speed, hotkeys and settings from storage
+  chrome.storage.local.get(['playbackSpeed', 'hotkeys', 'lockSpeed'], (result) => {
     const currentSpeed = result.playbackSpeed !== undefined ? result.playbackSpeed : 1;
     updateUI(currentSpeed);
 
-    const hotkeys = result.hotkeys || DEFAULT_HOTKEYS;
-    updateHotkeysUI(hotkeys);
+    applyHotkeys(result.hotkeys);
+
+    if (lockSpeedToggle) {
+      lockSpeedToggle.checked = result.lockSpeed !== false;
+    }
   });
+
+  if (lockSpeedToggle) {
+    lockSpeedToggle.addEventListener('change', () => {
+      chrome.storage.local.set({ lockSpeed: lockSpeedToggle.checked });
+    });
+  }
 
   // Toggle settings panel
   if (toggleSettingsBtn && settingsPanel) {
     toggleSettingsBtn.addEventListener('click', () => {
-      settingsPanel.classList.toggle('hidden');
+      const willOpen = settingsPanel.classList.contains('hidden');
+      settingsPanel.classList.toggle('hidden', !willOpen);
+      toggleSettingsBtn.setAttribute('aria-expanded', String(willOpen));
     });
   }
 
   // Handle PiP button click
   if (togglePipBtn) {
-    togglePipBtn.addEventListener('click', () => {
-      chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-        if (!tabs[0]?.id) return;
-        const tab = tabs[0];
+    togglePipBtn.addEventListener('click', async () => {
+      const tab = await getActiveTab();
+      if (!tab || !tab.id || isRestrictedTab(tab)) {
+        togglePipBtn.classList.remove('active');
+        setStatus('На этой странице управление недоступно');
+        return;
+      }
 
-        if (isRestrictedTab(tab)) {
-          console.warn('PiP cannot be injected on restricted pages:', tab.url);
-          togglePipBtn.classList.remove('active');
+      try {
+        const probe = await probeTabFrames(tab);
+        if (probe.failed) {
+          setStatus('На этой странице управление недоступно');
           return;
         }
 
-        // Send message to content script first
-        chrome.tabs.sendMessage(tab.id, { action: 'TOGGLE_PIP' }, (response) => {
-          if (chrome.runtime.lastError) {
-            // Content script might not be injected or ready, fallback to executeScript
-            chrome.scripting.executeScript({
-              target: { tabId: tab.id },
-              func: () => {
-                try {
-                  if (!document.pictureInPictureEnabled) return false;
-                  if (document.pictureInPictureElement) {
-                    return document.exitPictureInPicture()
-                      .then(() => false)
-                      .catch(() => Boolean(document.pictureInPictureElement));
-                  }
-                  const videos = Array.from(document.querySelectorAll('video')).filter(v => {
-                    if (v.disablePictureInPicture) return false;
-                    const r = v.getBoundingClientRect();
-                    const s = window.getComputedStyle(v);
-                    return s.display !== 'none' && s.visibility !== 'hidden' && r.width > 0 && r.height > 0;
-                  });
-                  if (videos.length === 0) return false;
-                  let target = videos.find(v => !v.paused && !v.ended && v.readyState >= 2) ||
-                               videos.find(v => !v.paused && !v.ended && v.readyState >= 1) ||
-                               videos.sort((a, b) => {
-                                 const aR = a.getBoundingClientRect();
-                                 const bR = b.getBoundingClientRect();
-                                 return (bR.width * bR.height) - (aR.width * aR.height);
-                               })[0];
-                  if (target && target.readyState > 0) {
-                    return target.requestPictureInPicture()
-                      .then(() => true)
-                      .catch(e => {
-                        console.debug('PiP error:', e);
-                        return false;
-                      });
-                  }
-                  return false;
-                } catch (e) {
-                  console.debug('PiP error:', e);
-                  return false;
-                }
-              }
-            }).then((results) => {
-              const inPip = Boolean(results?.[0]?.result);
-              togglePipBtn.classList.toggle('active', inPip);
-            }).catch(err => {
-              console.debug('executeScript fallback error:', err);
-              checkPipState();
-            });
+        const target = pickTargetFrame(probe.frames);
+        if (!target) {
+          togglePipBtn.classList.remove('active');
+          setStatus('Видео на странице не найдено', 'info', 2500);
+          return;
+        }
+        if (target.mode === 'unsupported') {
+          setStatus('PiP не поддерживается на этой странице', 'info', 3000);
+          return;
+        }
+
+        let response;
+        try {
+          response = await sendMessageToFrame(tab.id, target.frame.frameId, { action: 'TOGGLE_PIP' });
+        } catch (sendErr) {
+          // Content script is not injected yet (tab loaded before install/update)
+          await injectContentScript(tab.id, target.frame.frameId);
+          response = await sendMessageToFrame(tab.id, target.frame.frameId, { action: 'TOGGLE_PIP' });
+        }
+
+        const status = response && response.status;
+        if (status === 'entered') {
+          togglePipBtn.classList.add('active');
+          setStatus('PiP включён', 'success', 1800);
+        } else if (status === 'exited') {
+          togglePipBtn.classList.remove('active');
+          setStatus('PiP выключен', 'info', 1500);
+        } else if (status === 'no_video') {
+          togglePipBtn.classList.remove('active');
+          setStatus('Видео на странице не найдено', 'info', 2500);
+        } else if (status === 'not_ready') {
+          setStatus('Видео ещё загружается', 'info', 2500);
+        } else if (status === 'not_supported') {
+          togglePipBtn.disabled = true;
+          setStatus('PiP не поддерживается на этой странице', 'info', 3000);
+        } else if (status === 'error') {
+          if (response && response.name === 'NotAllowedError') {
+            setStatus('Нажмите на страницу и повторите', 'error', 3500);
           } else {
-            if (response && response.status === 'entered') {
-              togglePipBtn.classList.add('active');
-            } else if (response && (response.status === 'exited' || response.status === 'no_video' || response.status === 'not_ready' || response.status === 'error')) {
-              togglePipBtn.classList.remove('active');
-            } else {
-              // Re-check actual state after short delay
-              setTimeout(checkPipState, 150);
-            }
+            setStatus('Не удалось переключить PiP', 'error', 3000);
           }
-        });
-      });
+          await syncPipButton(tab);
+        } else {
+          await syncPipButton(tab);
+        }
+      } catch (err) {
+        console.debug('PiP toggle failed:', err);
+        setStatus('Не удалось переключить PiP', 'error', 3000);
+        await syncPipButton(tab);
+      }
     });
   }
 
@@ -227,7 +397,7 @@ document.addEventListener('DOMContentLoaded', () => {
     stepDownBtn.addEventListener('click', () => {
       chrome.storage.local.get(['playbackSpeed'], (result) => {
         const currentSpeed = result.playbackSpeed !== undefined ? result.playbackSpeed : 1;
-        applySpeed(currentSpeed - 0.1);
+        applySpeed(currentSpeed - VSC.SPEED_STEP);
       });
     });
   }
@@ -236,7 +406,7 @@ document.addEventListener('DOMContentLoaded', () => {
     stepUpBtn.addEventListener('click', () => {
       chrome.storage.local.get(['playbackSpeed'], (result) => {
         const currentSpeed = result.playbackSpeed !== undefined ? result.playbackSpeed : 1;
-        applySpeed(currentSpeed + 0.1);
+        applySpeed(currentSpeed + VSC.SPEED_STEP);
       });
     });
   }
@@ -250,6 +420,16 @@ document.addEventListener('DOMContentLoaded', () => {
   // Hotkey recording logic
   let activeKeydownListener = null;
 
+  function restoreHotkeyLabels() {
+    updateHotkeysUI(storedHotkeys);
+  }
+
+  function refreshHotkeyLabels() {
+    chrome.storage.local.get(['hotkeys'], (result) => {
+      applyHotkeys(result.hotkeys);
+    });
+  }
+
   function stopRecording() {
     if (activeKeydownListener) {
       window.removeEventListener('keydown', activeKeydownListener, true);
@@ -262,9 +442,7 @@ document.addEventListener('DOMContentLoaded', () => {
   document.addEventListener('click', (e) => {
     if (!e.target.closest('.hotkey-btn')) {
       stopRecording();
-      chrome.storage.local.get(['hotkeys'], (result) => {
-        updateHotkeysUI(result.hotkeys || DEFAULT_HOTKEYS);
-      });
+      refreshHotkeyLabels();
     }
   });
 
@@ -274,9 +452,10 @@ document.addEventListener('DOMContentLoaded', () => {
       if (btn.classList.contains('recording')) return;
 
       stopRecording();
+      restoreHotkeyLabels();
 
       btn.classList.add('recording');
-      btn.textContent = 'Нажмите клавиши...';
+      btn.textContent = 'Нажмите клавиши';
 
       const action = btn.getAttribute('data-action');
 
@@ -286,13 +465,11 @@ document.addEventListener('DOMContentLoaded', () => {
           e.preventDefault();
           e.stopPropagation();
           stopRecording();
-          chrome.storage.local.get(['hotkeys'], (result) => {
-            updateHotkeysUI(result.hotkeys || DEFAULT_HOTKEYS);
-          });
+          restoreHotkeyLabels();
           return;
         }
 
-        if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key) || 
+        if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key) ||
             ['ControlLeft', 'ControlRight', 'ShiftLeft', 'ShiftRight', 'AltLeft', 'AltRight', 'MetaLeft', 'MetaRight'].includes(e.code)) {
           return;
         }
@@ -300,56 +477,38 @@ document.addEventListener('DOMContentLoaded', () => {
         e.preventDefault();
         e.stopPropagation();
 
-        stopRecording();
-
-        const parts = [];
-        if (e.ctrlKey) parts.push('Ctrl');
-        if (e.shiftKey) parts.push('Shift');
-        if (e.altKey) parts.push('Alt');
-
-        let keyName = e.key;
-        if (e.code.startsWith('Key')) {
-          keyName = e.code.replace('Key', '').toUpperCase();
-        } else if (e.code.startsWith('Digit')) {
-          keyName = e.code.replace('Digit', '');
-        } else if (e.code === 'ArrowUp') keyName = '↑';
-        else if (e.code === 'ArrowDown') keyName = '↓';
-        else if (e.code === 'ArrowLeft') keyName = '←';
-        else if (e.code === 'ArrowRight') keyName = '→';
-        else if (e.code === 'Space') keyName = 'Space';
-        else if (e.key.length === 1) keyName = e.key.toUpperCase();
-        else keyName = e.code;
-
-        parts.push(keyName);
-        const label = parts.join(' + ');
-
         const newHotkey = {
           code: e.code,
           altKey: e.altKey,
           ctrlKey: e.ctrlKey,
           shiftKey: e.shiftKey,
-          label: label
+          metaKey: e.metaKey,
+          label: VSC.buildHotkeyLabel(e, IS_MAC)
         };
 
+        // Single keys (or Shift-only) would intercept page shortcuts/typing
+        if (!VSC.isValidHotkey(newHotkey)) {
+          btn.textContent = 'Нужен Ctrl/Alt/Win';
+          return;
+        }
+
+        stopRecording();
+
         chrome.storage.local.get(['hotkeys'], (result) => {
-          const hotkeys = result.hotkeys || { ...DEFAULT_HOTKEYS };
+          const hotkeys = VSC.normalizeHotkeys(result.hotkeys);
 
           // Prevent conflict / duplicates: clear conflicting actions
           for (const [existingAction, existingHk] of Object.entries(hotkeys)) {
-            if (existingAction !== action && existingHk) {
-              if (existingHk.code === newHotkey.code &&
-                  !!existingHk.altKey === !!newHotkey.altKey &&
-                  !!existingHk.ctrlKey === !!newHotkey.ctrlKey &&
-                  !!existingHk.shiftKey === !!newHotkey.shiftKey) {
-                // Clear conflict
-                hotkeys[existingAction] = { code: '', altKey: false, ctrlKey: false, shiftKey: false, label: '—' };
+            if (existingAction !== action && existingHk.code) {
+              if (VSC.matchHotkey(newHotkey, existingHk)) {
+                hotkeys[existingAction] = { code: '', altKey: false, ctrlKey: false, shiftKey: false, metaKey: false, label: '—' };
               }
             }
           }
 
           hotkeys[action] = newHotkey;
           chrome.storage.local.set({ hotkeys }, () => {
-            updateHotkeysUI(hotkeys);
+            applyHotkeys(hotkeys);
           });
         });
       };
@@ -362,8 +521,9 @@ document.addEventListener('DOMContentLoaded', () => {
   if (resetHotkeysBtn) {
     resetHotkeysBtn.addEventListener('click', () => {
       stopRecording();
-      chrome.storage.local.set({ hotkeys: DEFAULT_HOTKEYS }, () => {
-        updateHotkeysUI(DEFAULT_HOTKEYS);
+      const defaults = VSC.normalizeHotkeys(VSC.DEFAULT_HOTKEYS);
+      chrome.storage.local.set({ hotkeys: defaults }, () => {
+        applyHotkeys(defaults);
       });
     });
   }

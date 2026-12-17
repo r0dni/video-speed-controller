@@ -1,14 +1,15 @@
 body {
   margin: 0;
   padding: 14px;
-  width: 220px;
+  width: 240px;
   background: #090d16;
   color: #f4f4f5;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   font-size: 13px;
   box-sizing: border-box;
   position: relative;
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 
 body::before,
@@ -37,10 +38,25 @@ body::after {
   background: rgba(59, 130, 246, 0.22);
 }
 
+button {
+  font-family: inherit;
+}
+
+button:focus-visible,
+.toggle-input:focus-visible + .toggle-switch {
+  outline: 2px solid #38bdf8;
+  outline-offset: 2px;
+}
+
+button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .container {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
   position: relative;
   z-index: 1;
 }
@@ -50,7 +66,7 @@ body::after {
   justify-content: space-between;
   align-items: center;
   border-bottom: 1px solid rgba(56, 189, 248, 0.15);
-  padding-bottom: 8px;
+  padding-bottom: 7px;
 }
 
 .header-right {
@@ -76,6 +92,32 @@ body::after {
   font-weight: 600;
 }
 
+.status-msg {
+  font-size: 11px;
+  line-height: 1.35;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  color: #fcd34d;
+}
+
+.status-msg.info {
+  background: rgba(14, 165, 233, 0.12);
+  border-color: rgba(56, 189, 248, 0.3);
+  color: #bae6fd;
+}
+
+.status-msg.success {
+  background: rgba(16, 185, 129, 0.14);
+  border-color: rgba(52, 211, 153, 0.35);
+  color: #a7f3d0;
+}
+
+.status-msg.hidden {
+  display: none;
+}
+
 .settings-btn {
   background: rgba(255, 255, 255, 0.08);
   border: 1px solid rgba(255, 255, 255, 0.15);
@@ -88,7 +130,7 @@ body::after {
   justify-content: center;
   font-size: 13px;
   cursor: pointer;
-  transition: all 0.2s ease;
+  transition: background 0.2s ease, border-color 0.2s ease;
   padding: 0;
 }
 
@@ -103,11 +145,10 @@ body::after {
   -webkit-backdrop-filter: blur(16px);
   border: 1px solid rgba(56, 189, 248, 0.3);
   border-radius: 8px;
-  padding: 10px;
+  padding: 8px 10px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  transition: all 0.2s ease;
+  gap: 6px;
 }
 
 .settings-panel.hidden {
@@ -121,29 +162,106 @@ body::after {
   margin-bottom: 2px;
 }
 
+.settings-divider {
+  height: 1px;
+  background: rgba(56, 189, 248, 0.15);
+  margin: 2px 0;
+}
+
+.toggle-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.toggle-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.toggle-label {
+  font-size: 11px;
+  color: #f4f4f5;
+  font-weight: 500;
+}
+
+.toggle-hint {
+  font-size: 10px;
+  color: #94a3b8;
+}
+
+.toggle-input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.toggle-switch {
+  position: relative;
+  flex-shrink: 0;
+  width: 32px;
+  height: 18px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  box-sizing: border-box;
+  transition: background 0.2s ease, border-color 0.2s ease;
+}
+
+.toggle-switch::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #e4e4e7;
+  transition: transform 0.2s ease;
+}
+
+.toggle-input:checked + .toggle-switch {
+  background: #0369a1;
+  border-color: #38bdf8;
+}
+
+.toggle-input:checked + .toggle-switch::after {
+  transform: translateX(14px);
+  background: #ffffff;
+}
+
 .hotkey-row {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 8px;
   font-size: 11px;
 }
 
 .hotkey-label {
   color: #94a3b8;
+  line-height: 1.25;
 }
 
 .hotkey-btn {
+  flex-shrink: 0;
   background: rgba(255, 255, 255, 0.06);
   border: 1px solid rgba(255, 255, 255, 0.12);
   color: #f4f4f5;
-  padding: 3px 8px;
+  padding: 4px 8px;
   border-radius: 4px;
   font-size: 11px;
   font-weight: 500;
   cursor: pointer;
-  min-width: 75px;
+  min-width: 112px;
+  white-space: nowrap;
   text-align: center;
-  transition: all 0.2s ease;
+  transition: background 0.2s ease, border-color 0.2s ease;
 }
 
 .hotkey-btn:hover {
@@ -169,7 +287,7 @@ body::after {
   cursor: pointer;
   text-align: center;
   margin-top: 2px;
-  transition: all 0.2s ease;
+  transition: background 0.2s ease, border-color 0.2s ease;
 }
 
 .reset-hotkeys-btn:hover {
@@ -192,27 +310,23 @@ body::after {
 .buttons-grid {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
-  grid-template-rows: repeat(4, 1fr);
-  grid-auto-flow: column;
-  gap: 8px;
+  gap: 7px 8px;
 }
 
 .speed-btn,
 .fine-btn,
 #toggle-pip {
   background: linear-gradient(135deg, rgba(255, 255, 255, 0.09) 0%, rgba(255, 255, 255, 0.02) 100%);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-top: 1px solid rgba(255, 255, 255, 0.25);
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.12);
   color: #f4f4f5;
   border-radius: 8px;
-  padding: 8px 0;
+  padding: 7px 0;
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
-  transition: all 0.2s ease;
+  transition: background 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease, color 0.2s ease;
   text-align: center;
 }
 
@@ -238,9 +352,9 @@ body::after {
   font-weight: 600;
 }
 
-.speed-btn:hover,
-.fine-btn:hover,
-#toggle-pip:hover {
+.speed-btn:not(:disabled):hover,
+.fine-btn:not(:disabled):hover,
+#toggle-pip:not(:disabled):hover {
   background: linear-gradient(135deg, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0.05) 100%);
   border-color: rgba(56, 189, 248, 0.4);
   border-top-color: rgba(56, 189, 248, 0.6);
@@ -249,7 +363,7 @@ body::after {
 
 .speed-btn.active,
 #toggle-pip.active {
-  background: linear-gradient(135deg, rgba(2, 132, 199, 0.85) 0%, rgba(14, 165, 233, 0.75) 100%);
+  background: linear-gradient(135deg, #075985 0%, #0369a1 100%);
   border: 1px solid #38bdf8;
   border-top: 1px solid rgba(255, 255, 255, 0.4);
   color: #ffffff;
@@ -259,10 +373,19 @@ body::after {
 .footer {
   display: flex;
   justify-content: flex-end;
-  padding-top: 2px;
+  padding-top: 0;
 }
 
 #ext-version {
   font-size: 11px;
   color: #94a3b8;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
 }

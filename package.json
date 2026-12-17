@@ -1,0 +1,9 @@
+{
+  "name": "video-speed-controller",
+  "version": "1.4.0",
+  "private": true,
+  "description": "Chrome MV3 extension to control HTML5 video playback speed",
+  "scripts": {
+    "test": "node --test"
+  }
+}
